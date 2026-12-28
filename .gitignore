@@ -4,3 +4,5 @@ __pycache__
 
 profile
 app/.venv/
+app/sale_comment.txt
+update_backup/

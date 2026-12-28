@@ -1,6 +1,8 @@
 # PROFILE_PATH = "./profile/harima"
 PROFILE_PATH = "./profile/myprofile"
 
+# sale_comment.txt が無いときに使う文。
+# 文を変えるときは、ここではなく app/sale_comment.txt を書き換える（更新しても消えない）
 WEEKLY_SALE_COMMENT = """
 ★週末セール！★
 週末限定で最初にコメントをくださった方のみ、

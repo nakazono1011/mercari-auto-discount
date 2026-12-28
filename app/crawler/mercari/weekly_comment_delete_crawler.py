@@ -3,10 +3,13 @@ import random
 
 from selenium.webdriver.common.by import By
 
-from crawler.mercari import BaseCrawler
+from crawler.mercari.base_crawler import BaseCrawler, describe_error, read_counts
 from logger import get_module_logger
 
 logger = get_module_logger(__name__)
+
+# 削除できると確認ダイアログが閉じる。それを待つ上限
+_DELETE_WAIT_SECONDS = 15
 
 
 def pick_confirm_delete_button(buttons):
@@ -37,9 +40,17 @@ class WeeklyCommentDeleteCrawler(BaseCrawler):
     # 削除対象の判定文字列
     DELETE_TARGET_CHARCTER = "★"
 
+    def _is_dialog_closed(self):
+        dialogs = self._find_optional_elements(
+            By.CSS_SELECTOR, '[data-testid="confirm-delete-comment-dialog"]'
+        )
+        return pick_visible_confirm_delete_button(dialogs) is None
+
     def _delete_comment_all(self, target_urls):
         for target_url in target_urls:
             item_name = ""
+            deleted = 0
+            self.current_item = target_url
             try:
                 self.driver.get(target_url)
 
@@ -48,6 +59,7 @@ class WeeklyCommentDeleteCrawler(BaseCrawler):
                 item_name = self.driver.find_element(
                     By.CSS_SELECTOR, '[data-testid="name"]'
                 ).text
+                self.current_item = f"{item_name} {target_url}"
 
                 load_more_comments = []
                 deadline = time.time() + 2
@@ -96,15 +108,27 @@ class WeeklyCommentDeleteCrawler(BaseCrawler):
                             time.sleep(0.2)
                         self._safe_click(delete_button_element)
 
+                        if not self._wait_until(
+                            self._is_dialog_closed, _DELETE_WAIT_SECONDS
+                        ):
+                            raise Exception("コメントを削除できたことを確かめられませんでした")
+                        deleted += 1
+
                         time.sleep(3)
 
-                logger.info(
-                    f"[商品名] {item_name} [イベント] 週末セールコメント削除完了"
-                )
+                if deleted:
+                    self.done_count += 1
+                    logger.info(
+                        f"[商品名] {item_name} [イベント] 週末セールコメント削除完了"
+                    )
+                else:
+                    logger.info(f"[商品名] {item_name} [イベント] 削除するコメントなし")
 
             except Exception as e:
-                logger.error(f"[商品名] {item_name} [例外エラー] {e}")
-                continue
+                logger.error(f"[商品名] {item_name} [URL] {target_url} [例外エラー] {describe_error(e)}")
+
+            if not deleted:
+                self._stop_if_logged_out()
 
     def _scrape_target_urls(self):
         """
@@ -122,20 +146,7 @@ class WeeklyCommentDeleteCrawler(BaseCrawler):
         # 要素内のコメント対象のURLを取得
         item_urls = []
         for el in item_list:
-            like_count = int(
-                (
-                    el.find_elements(By.TAG_NAME, "svg")[0]
-                    .find_element(By.XPATH, "./parent::*")
-                    .text
-                )
-            )
-            comment_count = int(
-                (
-                    el.find_elements(By.TAG_NAME, "svg")[1]
-                    .find_element(By.XPATH, "./parent::*")
-                    .text
-                )
-            )
+            like_count, comment_count = read_counts(el)
 
             if (
                 like_count >= self.MIN_LIKE_COUNT
@@ -153,22 +164,4 @@ class WeeklyCommentDeleteCrawler(BaseCrawler):
         """
         メイン処理
         """
-        logger.info(f"[イベント] 処理開始")
-        self.driver = self._load_driver()
-        try:
-            self.driver.get(self.START_URL)
-
-            time.sleep(5)
-
-            # 出品リストをロード
-            self._load_more()
-
-            # 週末コメント削除対象のURLを取得
-            target_urls = self._scrape_target_urls()
-
-            # コメント削除処理
-            self._delete_comment_all(target_urls)
-            logger.info(f"[削除件数] {len(target_urls)}件")
-        finally:
-            self._quit_driver()
-            logger.info(f"[イベント] 処理完了")
+        return self._run(self._delete_comment_all, "削除件数")

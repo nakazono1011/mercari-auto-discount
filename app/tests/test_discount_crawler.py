@@ -10,6 +10,13 @@ from crawler.mercari.discount_crawler import (
 )
 
 
+def fake_driver(url="https://jp.mercari.com/item/m1"):
+    """ログインしたままのブラウザ。"""
+    driver = Mock(current_url=url)
+    driver.find_elements.return_value = []
+    return driver
+
+
 class ItemUrlToEditUrlTest(unittest.TestCase):
     def test_converts_item_url_to_sell_edit_url(self):
         self.assertEqual(
@@ -106,7 +113,7 @@ class UpdateAllPriceGuardTest(unittest.TestCase):
     @patch("crawler.mercari.discount_crawler.time.sleep", return_value=None)
     def test_does_not_save_when_price_is_wrong(self, _sleep):
         crawler = DiscountCrawler()
-        driver = Mock()
+        driver = fake_driver()
         name_el = Mock()
         name_el.get_attribute.return_value = "靴"
         price_el = FakePriceInput("3,444", drop_first_digits=99)
@@ -135,7 +142,7 @@ class UpdateAllDriverReuseTest(unittest.TestCase):
     @patch("crawler.mercari.discount_crawler.time.sleep", return_value=None)
     def test_restarts_driver_when_window_is_closed(self, _sleep):
         crawler = DiscountCrawler()
-        driver = Mock()
+        driver = fake_driver()
         driver.find_element.side_effect = Exception(
             "no such window: target window already closed"
         )
@@ -150,7 +157,7 @@ class UpdateAllDriverReuseTest(unittest.TestCase):
     @patch("crawler.mercari.discount_crawler.time.sleep", return_value=None)
     def test_does_not_quit_driver_after_item_error(self, _sleep):
         crawler = DiscountCrawler()
-        driver = Mock()
+        driver = fake_driver()
         driver.find_element.side_effect = Exception("no such element")
         crawler.driver = driver
 
@@ -162,7 +169,7 @@ class UpdateAllDriverReuseTest(unittest.TestCase):
     @patch("crawler.mercari.discount_crawler.time.sleep", return_value=None)
     def test_does_not_quit_driver_after_successful_item(self, _sleep):
         crawler = DiscountCrawler()
-        driver = Mock()
+        driver = fake_driver()
         name_el = Mock()
         name_el.get_attribute.return_value = "靴"
         price_el = FakePriceInput("2000")
@@ -189,3 +196,21 @@ class UpdateAllDriverReuseTest(unittest.TestCase):
         self.assertIs(crawler.driver, driver)
         self.assertEqual(price_el.value, "1889")
         crawler._safe_click.assert_called_with(edit_button)
+        self.assertEqual(crawler.done_count, 1)
+
+    @patch("crawler.mercari.discount_crawler._SAVE_WAIT_SECONDS", 0)
+    @patch("crawler.mercari.discount_crawler.time.sleep", return_value=None)
+    def test_does_not_count_when_edit_page_does_not_move_on(self, _sleep):
+        crawler = DiscountCrawler()
+        price_el = FakePriceInput("2000")
+        crawler.driver = fake_driver("https://jp.mercari.com/sell/edit/m1")
+        crawler.driver.find_element.side_effect = (
+            lambda by, value: price_el if "price" in value else Mock()
+        )
+        crawler._confirm_image_creation_if_needed = Mock()
+        crawler._safe_click = Mock()
+
+        crawler._update_all(["https://jp.mercari.com/item/m1"])
+
+        crawler._safe_click.assert_called_once()
+        self.assertEqual(crawler.done_count, 0)
