@@ -147,7 +147,7 @@ class DiscountCrawler(BaseCrawler):
                 self._safe_click(edit_button)
 
                 if not self._wait_until(
-                    lambda: "/sell/edit/" not in str(self.driver.current_url),
+                    lambda: "/item/" in str(self.driver.current_url),
                     _SAVE_WAIT_SECONDS,
                 ):
                     raise Exception(f"保存できたことを確かめられませんでした [更新後] {updated_price}")

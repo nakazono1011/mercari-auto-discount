@@ -25,6 +25,8 @@ def load_sale_comment(path=SALE_COMMENT_FILE):
         comment, source = config.WEEKLY_SALE_COMMENT, "config.py"
 
     message = f"[コメントの文] {source} の文を使います\n{comment.strip()}"
+    if "★" not in comment:
+        message += "\n[注意] 文に★が無いので、コメント削除.command では消せません"
     print(message, flush=True)
     logger.info(message)
     return comment

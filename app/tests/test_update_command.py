@@ -98,6 +98,18 @@ class UpdateCommandTest(unittest.TestCase):
         self.assertEqual(
             [p.read_text() for p in self.backups("app/config.py")], ["手元のコミット"]
         )
+        self.assertIn("update-backup-", self.git(self.mac, "branch"))
+
+    def test_keeps_a_copy_of_an_untracked_file_the_new_version_replaces(self):
+        seed = self.home / "seed"
+        (seed / "app/新しい.txt").write_text("配る中身")
+        self.commit(seed, "3")
+        self.git(seed, "push", "-q", str(self.home / "origin.git"), "main")
+        (self.mac / "app/新しい.txt").write_text("手元の中身")
+        r = self.update()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual((self.mac / "app/新しい.txt").read_text(), "配る中身")
+        self.assertEqual([p.read_text() for p in self.backups("app/新しい.txt")], ["手元の中身"])
 
     def test_stops_and_keeps_changes_when_the_copy_fails(self):
         self.config.write_text("手元の文")

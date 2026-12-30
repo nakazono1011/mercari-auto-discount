@@ -7,7 +7,12 @@ from abc import ABCMeta, abstractclassmethod
 from urllib.parse import urlsplit
 
 from selenium import webdriver
-from selenium.common.exceptions import ElementClickInterceptedException
+from selenium.common.exceptions import (
+    ElementClickInterceptedException,
+    InvalidSessionIdException,
+    NoSuchWindowException,
+    StaleElementReferenceException,
+)
 from selenium.webdriver.common.by import By
 
 import config
@@ -49,16 +54,17 @@ def describe_error(error):
 def read_counts(item_element):
     """
     出品一覧の1件から (いいね数, コメント数) を読む。
-    宣伝中の品は写真に数字の無い印 (svg) が付くので、数字が添えられたアイコンだけを数える。
+    宣伝中の品は写真に数字の無い印 (svg) が付くので、文字の無いアイコンは飛ばし、先頭の2つを読む。
     """
-    counts = []
+    texts = []
     for svg in item_element.find_elements(By.TAG_NAME, "svg"):
         text = (svg.find_element(By.XPATH, "./parent::*").text or "").strip()
-        if re.fullmatch(r"[\d,]+", text):
-            counts.append(int(text.replace(",", "")))
-    if len(counts) < 2:
-        raise ValueError("出品一覧から、いいね数とコメント数を読めませんでした")
-    return counts[0], counts[1]
+        if text:
+            texts.append(text)
+    counts = texts[:2]
+    if len(counts) < 2 or not all(re.fullmatch(r"[\d,]+", t) for t in counts):
+        raise ValueError(f"出品一覧から、いいね数とコメント数を読めませんでした {counts}")
+    return tuple(int(t.replace(",", "")) for t in counts)
 
 
 class BaseCrawler(metaclass=ABCMeta):
@@ -76,8 +82,11 @@ class BaseCrawler(metaclass=ABCMeta):
     def _wait_until(self, condition, seconds, interval=0.5):
         deadline = time.monotonic() + seconds
         while True:
-            if condition():
-                return True
+            try:
+                if condition():
+                    return True
+            except StaleElementReferenceException:
+                pass  # 画面が描き変わる途中。もう一度見る
             if time.monotonic() >= deadline:
                 return False
             time.sleep(interval)
@@ -92,9 +101,8 @@ class BaseCrawler(metaclass=ABCMeta):
         try:
             if self._wait_until(lambda: not self._is_logged_out(), LOGIN_PAGE_SETTLE_SECONDS):
                 return
-        except Exception:
-            # 窓が閉じているなど。ログイン切れとは言えないので、呼び出し元の扱いに任せる
-            return
+        except (NoSuchWindowException, InvalidSessionIdException):
+            raise CrawlStopped("Chrome が閉じられたので、途中で止めました。") from None
         raise CrawlStopped(
             "メルカリのログインが切れたので、途中で止めました。もう一度起動して、開いた画面でログインしてください。"
         )
@@ -187,7 +195,7 @@ class BaseCrawler(metaclass=ABCMeta):
         finally:
             if not finished and self.current_item:
                 self._notify(f"[止まった商品] {self.current_item}", error=True)
-            self._notify(f"[{done_label}] {self.done_count}件（対象 {self.target_count}件）")
+            self._notify(f"[{done_label}] {self.done_count}件（対象の商品 {self.target_count}件）")
             self._quit_driver()
             logger.info("[イベント] 処理完了" if finished else "[イベント] 途中で終了")
         return finished

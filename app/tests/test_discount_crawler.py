@@ -201,9 +201,15 @@ class UpdateAllDriverReuseTest(unittest.TestCase):
     @patch("crawler.mercari.discount_crawler._SAVE_WAIT_SECONDS", 0)
     @patch("crawler.mercari.discount_crawler.time.sleep", return_value=None)
     def test_does_not_count_when_edit_page_does_not_move_on(self, _sleep):
+        for url in ("https://jp.mercari.com/sell/edit/m1", "https://login.jp.mercari.com/signin"):
+            with self.subTest(url):
+                self.check_not_counted(url)
+
+    def check_not_counted(self, url):
         crawler = DiscountCrawler()
         price_el = FakePriceInput("2000")
-        crawler.driver = fake_driver("https://jp.mercari.com/sell/edit/m1")
+        crawler.driver = fake_driver(url)
+        crawler._stop_if_logged_out = Mock()
         crawler.driver.find_element.side_effect = (
             lambda by, value: price_el if "price" in value else Mock()
         )
@@ -213,4 +219,5 @@ class UpdateAllDriverReuseTest(unittest.TestCase):
         crawler._update_all(["https://jp.mercari.com/item/m1"])
 
         crawler._safe_click.assert_called_once()
+        crawler._stop_if_logged_out.assert_called_once()
         self.assertEqual(crawler.done_count, 0)

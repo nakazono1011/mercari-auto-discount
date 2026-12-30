@@ -9,6 +9,7 @@ Macを想定した導入方法です
 
 ## コメントの文
 `app/sale_comment.txt` があれば、その文を使います。無ければ `config.py` の文を使います。
+コメント削除は★のあるコメントだけを消すので、文に★を入れてください。
 `sale_comment.txt` は git で管理しないので、`update.command` で更新しても消えません。
 `update.command` は、手元で書き換えたほかのファイルを `update_backup/` に写してから更新します。
 

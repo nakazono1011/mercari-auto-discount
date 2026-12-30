@@ -113,11 +113,11 @@ class WeeklyCommentDeleteCrawler(BaseCrawler):
                         ):
                             raise Exception("コメントを削除できたことを確かめられませんでした")
                         deleted += 1
+                        self.done_count += 1
 
                         time.sleep(3)
 
                 if deleted:
-                    self.done_count += 1
                     logger.info(
                         f"[商品名] {item_name} [イベント] 週末セールコメント削除完了"
                     )
@@ -126,6 +126,8 @@ class WeeklyCommentDeleteCrawler(BaseCrawler):
 
             except Exception as e:
                 logger.error(f"[商品名] {item_name} [URL] {target_url} [例外エラー] {describe_error(e)}")
+                self._stop_if_logged_out()
+                continue
 
             if not deleted:
                 self._stop_if_logged_out()
@@ -164,4 +166,4 @@ class WeeklyCommentDeleteCrawler(BaseCrawler):
         """
         メイン処理
         """
-        return self._run(self._delete_comment_all, "削除件数")
+        return self._run(self._delete_comment_all, "削除したコメント")

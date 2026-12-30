@@ -8,18 +8,30 @@ REPO_DIR="$HOME/dev/mercari-auto-discount"
 APP_DIR="$REPO_DIR/app"
 PYENV_PYTHON="$HOME/.pyenv/versions/3.10.13/bin/python"
 
-# 手元で書き換えたファイルを update_backup/ に写す。1つでも写せなければ、消さずに止める
+# 手元で書き換えたファイルと、新しい版と同じ名前の手元だけのファイルを update_backup/ に写す。1つでも写せなければ、消さずに止める
 back_up_local_changes() {
-  local base list dir file
+  local base list dir file stamp
+  stamp="$(date +%Y%m%d_%H%M%S)"
+  # まだ配っていない手元のコミットは、枝を付けて残す
+  if ! git merge-base --is-ancestor main origin/main; then
+    git branch "update-backup-$stamp" main
+  fi
   base="$(git merge-base HEAD origin/main)"
   list="$(mktemp)"
   git diff -z --name-only --no-renames "$base" > "$list"
+  git diff -z --name-only --no-renames --diff-filter=A "$base" origin/main > "$list.added"
+  while IFS= read -r -d '' file; do
+    if [ -e "$file" ]; then
+      printf '%s\0' "$file" >> "$list"
+    fi
+  done < "$list.added"
+  rm -f "$list.added"
   if [ ! -s "$list" ]; then
     rm -f "$list"
     return 0
   fi
 
-  dir="$REPO_DIR/update_backup/$(date +%Y%m%d_%H%M%S)"
+  dir="$REPO_DIR/update_backup/$stamp"
   mkdir -p "$dir"
   while IFS= read -r -d '' file; do
     [ -e "$file" ] || continue

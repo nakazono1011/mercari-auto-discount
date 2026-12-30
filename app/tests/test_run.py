@@ -3,6 +3,10 @@ import io
 import unittest
 from unittest.mock import Mock, patch
 
+from selenium.common.exceptions import (
+    NoSuchWindowException,
+    StaleElementReferenceException,
+)
 from selenium.webdriver.common.by import By
 
 from crawler.mercari import base_crawler
@@ -120,7 +124,7 @@ class LoginTest(unittest.TestCase):
                 for text in (out, "".join(logs.output)):
                     self.assertIn("途中で止めました", text)
                     self.assertIn("[止まった商品] https://jp.mercari.com/item/m1", text)
-                    self.assertIn("1件（対象 3件）", text)
+                    self.assertIn("1件（対象の商品 3件）", text)
                 self.assertEqual(len(opened), 2)
 
     def test_logged_out_item_page_is_noticed_without_a_redirect(self):
@@ -133,6 +137,28 @@ class LoginTest(unittest.TestCase):
             base_crawler.time, "monotonic", lambda: site.now
         ), self.assertRaises(base_crawler.CrawlStopped):
             crawler._stop_if_logged_out()
+
+
+class ClosedChromeTest(unittest.TestCase):
+    def test_comment_crawlers_stop_when_chrome_is_closed(self):
+        for cls in ALL[1:]:
+            with self.subTest(cls.__name__):
+                site, crawler = FakeSite(), cls()
+                crawler._scrape_target_urls = Mock(return_value=["https://jp.mercari.com/item/m1"] * 3)
+
+                def close(by, value):
+                    site.find_elements = Mock(side_effect=NoSuchWindowException("closed"))
+                    raise NoSuchWindowException("closed")
+
+                site.find_element = close
+                result, out = run(crawler, site)
+                self.assertFalse(result)
+                self.assertIn("Chrome が閉じられた", out)
+
+    def test_stale_element_is_looked_at_again(self):
+        condition = Mock(side_effect=[StaleElementReferenceException("x"), True])
+        with patch.object(base_crawler.time, "sleep"):
+            self.assertTrue(DiscountCrawler()._wait_until(condition, 5))
 
 
 class ErrorRecordTest(unittest.TestCase):
@@ -191,6 +217,8 @@ class PromotedItemTest(unittest.TestCase):
     def test_unreadable_row_is_an_error_not_a_guess(self):
         with self.assertRaisesRegex(ValueError, "読めませんでした"):
             scrape(WeeklyCommentCreateCrawler, [row("m1", "", "")])
+        with self.assertRaisesRegex(ValueError, "読めませんでした"):
+            scrape(WeeklyCommentCreateCrawler, [row("m1", "999+", "0")])
 
 
 @patch("crawler.mercari.weekly_comment_create_crawler._POST_WAIT_SECONDS", 0)
