@@ -1,4 +1,5 @@
 import argparse
+import sys
 from factory import CrawlerFactory
 
 
@@ -13,4 +14,4 @@ if __name__ == "__main__":
     args = parser.parse_args()
 
     crawler = CrawlerFactory().create(args.mode)
-    crawler.crawl()
+    sys.exit(0 if crawler.crawl() else 1)

@@ -3,10 +3,21 @@ import random
 
 from selenium.webdriver.common.by import By
 
-from crawler.mercari import BaseCrawler
+from crawler.mercari.base_crawler import BaseCrawler, describe_error, read_counts
 from logger import get_module_logger
 
 logger = get_module_logger(__name__)
+
+# 削除できると確認ダイアログが閉じる。それを待つ上限
+_DELETE_WAIT_SECONDS = 15
+# 「コメントをもっと見る」のあと、コメントが増えるのを待つ上限
+_MORE_COMMENTS_WAIT_SECONDS = 10
+
+COMMENTS = "[data-testid='comment-list']>div"
+# 文字は button の中の span に入っている
+MORE_COMMENTS_XPATH = (
+    "//button[descendant-or-self::*[contains(text(), 'コメントをもっと見る')]]"
+)
 
 
 def pick_confirm_delete_button(buttons):
@@ -37,9 +48,35 @@ class WeeklyCommentDeleteCrawler(BaseCrawler):
     # 削除対象の判定文字列
     DELETE_TARGET_CHARCTER = "★"
 
+    def _is_dialog_closed(self):
+        dialogs = self._find_optional_elements(
+            By.CSS_SELECTOR, '[data-testid="confirm-delete-comment-dialog"]'
+        )
+        return pick_visible_confirm_delete_button(dialogs) is None
+
+    def _show_all_comments(self):
+        """
+        隠れているコメントを全部出す。
+        最初は3件だけ見えていて、押すたびに増え、全部出るとボタンが消える。
+        """
+        while True:
+            buttons = self._find_optional_elements(By.XPATH, MORE_COMMENTS_XPATH)
+            if not buttons:
+                return
+            shown = len(self._find_optional_elements(By.CSS_SELECTOR, COMMENTS))
+            self._safe_click(buttons[0])
+            if not self._wait_until(
+                lambda: len(self._find_optional_elements(By.CSS_SELECTOR, COMMENTS)) > shown,
+                _MORE_COMMENTS_WAIT_SECONDS,
+            ):
+                logger.warning(f"[警告] 隠れているコメントを開けませんでした [見えている件数] {shown}")
+                return
+
     def _delete_comment_all(self, target_urls):
         for target_url in target_urls:
             item_name = ""
+            deleted = 0
+            self.current_item = target_url
             try:
                 self.driver.get(target_url)
 
@@ -48,31 +85,21 @@ class WeeklyCommentDeleteCrawler(BaseCrawler):
                 item_name = self.driver.find_element(
                     By.CSS_SELECTOR, '[data-testid="name"]'
                 ).text
+                self.current_item = f"{item_name} {target_url}"
 
-                load_more_comments = []
-                deadline = time.time() + 2
-                while True:
-                    load_more_comments = self._find_optional_elements(
-                        By.XPATH, "//button[contains(text(), 'コメントをもっと見る')]"
-                    )
-                    if load_more_comments:
-                        self._safe_click(load_more_comments[0])
-                        break
-                    if time.time() >= deadline:
-                        break
-                    time.sleep(0.2)
-
-                comment_elements = self.driver.find_elements(
-                    By.CSS_SELECTOR, "[data-testid='comment-list']>div"
+                # コメントが出るのを待ってから、隠れている分も出す
+                self.driver.find_elements(By.CSS_SELECTOR, COMMENTS)
+                self._show_all_comments()
+                comment_elements = self._find_optional_elements(
+                    By.CSS_SELECTOR, COMMENTS
                 )
 
                 for comment_element in comment_elements:
-                    if (
-                        self.DELETE_TARGET_CHARCTER
-                        in comment_element.find_element(
-                            By.CSS_SELECTOR, "[data-testid='message-body']"
-                        ).text
-                    ):
+                    # 海外の人のコメントには message-body が無い
+                    bodies = self._find_optional_elements(
+                        By.CSS_SELECTOR, "[data-testid='message-body']", comment_element
+                    )
+                    if any(self.DELETE_TARGET_CHARCTER in body.text for body in bodies):
                         delete_icon = comment_element.find_element(
                             By.XPATH,
                             ".//span[normalize-space()='削除する']/following-sibling::button[@type='button']",
@@ -96,15 +123,29 @@ class WeeklyCommentDeleteCrawler(BaseCrawler):
                             time.sleep(0.2)
                         self._safe_click(delete_button_element)
 
+                        if not self._wait_until(
+                            self._is_dialog_closed, _DELETE_WAIT_SECONDS
+                        ):
+                            raise Exception("コメントを削除できたことを確かめられませんでした")
+                        deleted += 1
+                        self.done_count += 1
+
                         time.sleep(3)
 
-                logger.info(
-                    f"[商品名] {item_name} [イベント] 週末セールコメント削除完了"
-                )
+                if deleted:
+                    logger.info(
+                        f"[商品名] {item_name} [イベント] 週末セールコメント削除完了"
+                    )
+                else:
+                    logger.info(f"[商品名] {item_name} [イベント] 削除するコメントなし")
 
             except Exception as e:
-                logger.error(f"[商品名] {item_name} [例外エラー] {e}")
+                logger.error(f"[商品名] {item_name} [URL] {target_url} [例外エラー] {describe_error(e)}")
+                self._stop_if_logged_out()
                 continue
+
+            if not deleted:
+                self._stop_if_logged_out()
 
     def _scrape_target_urls(self):
         """
@@ -122,20 +163,7 @@ class WeeklyCommentDeleteCrawler(BaseCrawler):
         # 要素内のコメント対象のURLを取得
         item_urls = []
         for el in item_list:
-            like_count = int(
-                (
-                    el.find_elements(By.TAG_NAME, "svg")[0]
-                    .find_element(By.XPATH, "./parent::*")
-                    .text
-                )
-            )
-            comment_count = int(
-                (
-                    el.find_elements(By.TAG_NAME, "svg")[1]
-                    .find_element(By.XPATH, "./parent::*")
-                    .text
-                )
-            )
+            like_count, comment_count = read_counts(el)
 
             if (
                 like_count >= self.MIN_LIKE_COUNT
@@ -153,22 +181,4 @@ class WeeklyCommentDeleteCrawler(BaseCrawler):
         """
         メイン処理
         """
-        logger.info(f"[イベント] 処理開始")
-        self.driver = self._load_driver()
-        try:
-            self.driver.get(self.START_URL)
-
-            time.sleep(5)
-
-            # 出品リストをロード
-            self._load_more()
-
-            # 週末コメント削除対象のURLを取得
-            target_urls = self._scrape_target_urls()
-
-            # コメント削除処理
-            self._delete_comment_all(target_urls)
-            logger.info(f"[削除件数] {len(target_urls)}件")
-        finally:
-            self._quit_driver()
-            logger.info(f"[イベント] 処理完了")
+        return self._run(self._delete_comment_all, "削除したコメント")

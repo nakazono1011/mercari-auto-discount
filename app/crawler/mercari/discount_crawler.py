@@ -5,13 +5,15 @@ import random
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
 
-from crawler.mercari import BaseCrawler
+from crawler.mercari.base_crawler import BaseCrawler, describe_error
 from logger import get_module_logger
 
 logger = get_module_logger(__name__)
 
 _UPDATE_TIME_RE = re.compile(r"\d+\s*(?:分前|時間前|日前|週間前|ヶ月前|か月前)")
 _ITEM_ID_RE = re.compile(r"/item/(m\d+)")
+# 「変更する」のあと、商品ページに移る（保存できた）のを待つ上限
+_SAVE_WAIT_SECONDS = 15
 
 
 def extract_update_time_text(icon_texts):
@@ -109,6 +111,7 @@ class DiscountCrawler(BaseCrawler):
         """
         for target_url in target_urls:
             item_name = ""
+            self.current_item = target_url
             try:
                 if self.driver is None:
                     self.driver = self._load_driver()
@@ -123,6 +126,7 @@ class DiscountCrawler(BaseCrawler):
                 item_name = self.driver.find_element(By.NAME, "name").get_attribute(
                     "value"
                 )
+                self.current_item = f"{item_name} {target_url}"
 
                 price_input_element = self.driver.find_element(
                     By.CSS_SELECTOR,
@@ -142,19 +146,28 @@ class DiscountCrawler(BaseCrawler):
                 )
                 self._safe_click(edit_button)
 
+                if not self._wait_until(
+                    lambda: "/item/" in str(self.driver.current_url),
+                    _SAVE_WAIT_SECONDS,
+                ):
+                    raise Exception(f"保存できたことを確かめられませんでした [更新後] {updated_price}")
+
+                self.done_count += 1
                 logger.info(
-                    f"[イベント] 価格更新 [商品名] {item_name} [更新前価格] {current_price} [更新後] {updated_price} [URL] {self.driver.current_url}"
+                    f"[イベント] 価格更新 [商品名] {item_name} [更新前価格] {current_price} [更新後] {updated_price} [URL] {target_url}"
                 )
 
                 time.sleep(random.randint(1, 2))
             except Exception as e:
                 logger.info(
-                    f"[商品名] {item_name} [URL] {target_url} [例外エラー] {e}"
+                    f"[商品名] {item_name} [URL] {target_url} [例外エラー] {describe_error(e)}"
                 )
                 if "no such window" in str(e).lower() or "web view not found" in str(
                     e
                 ).lower():
                     self._quit_driver()
+                else:
+                    self._stop_if_logged_out()
                 continue
 
     def _set_price(self, price_input_element, price, max_attempts=3):
@@ -198,21 +211,4 @@ class DiscountCrawler(BaseCrawler):
         """
         メイン処理
         """
-
-        logger.info(f"[イベント] 処理開始")
-        self.driver = self._load_driver()
-        try:
-            self.driver.get(self.START_URL)
-
-            # 出品リストをロード
-            self._load_more()
-
-            # 値下げ対象の出品リストを取得
-            target_urls = self._scrape_target_urls()
-
-            # 値下げ処理
-            self._update_all(target_urls)
-            logger.info(f"[更新件数] {len(target_urls)}件")
-        finally:
-            self._quit_driver()
-            logger.info(f"[イベント] 処理完了")
+        return self._run(self._update_all, "更新件数")

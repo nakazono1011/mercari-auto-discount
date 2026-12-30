@@ -3,11 +3,16 @@ import random
 
 from selenium.webdriver.common.by import By
 
-import config
-from crawler.mercari import BaseCrawler
+from crawler.mercari.base_crawler import BaseCrawler, describe_error, read_counts
 from logger import get_module_logger
+from sale_comment import load_sale_comment
 
 logger = get_module_logger(__name__)
+
+
+COMMENT_TEXTAREA_XPATH = "//textarea[@placeholder='コメントする']"
+# 送信できると入力欄が空に戻る。それを待つ上限
+_POST_WAIT_SECONDS = 15
 
 
 class WeeklyCommentCreateCrawler(BaseCrawler):
@@ -15,9 +20,15 @@ class WeeklyCommentCreateCrawler(BaseCrawler):
     # 最低いいね数
     MIN_LIKE_COUNT = 2
 
+    def _is_posted(self):
+        textareas = self._find_optional_elements(By.XPATH, COMMENT_TEXTAREA_XPATH)
+        return bool(textareas) and textareas[0].get_attribute("value") == ""
+
     def _comment_all(self, target_urls):
+        comment = load_sale_comment()
         for target_url in target_urls:
             item_name = ""
+            self.current_item = target_url
             try:
                 self.driver.get(target_url)
 
@@ -26,10 +37,13 @@ class WeeklyCommentCreateCrawler(BaseCrawler):
                 item_name = self.driver.find_element(
                     By.CSS_SELECTOR, '[data-testid="name"]'
                 ).text
+                self.current_item = f"{item_name} {target_url}"
 
                 self.driver.find_element(
-                    By.XPATH, "//textarea[@placeholder='コメントする']"
-                ).send_keys(config.WEEKLY_SALE_COMMENT)
+                    By.XPATH, COMMENT_TEXTAREA_XPATH
+                ).send_keys(comment)
+                if self._is_posted():
+                    raise Exception("コメントを入力できませんでした")
 
                 time.sleep(random.randint(1, 2))
 
@@ -39,13 +53,18 @@ class WeeklyCommentCreateCrawler(BaseCrawler):
                 )
                 self._safe_click(post_button)
 
+                if not self._wait_until(self._is_posted, _POST_WAIT_SECONDS):
+                    raise Exception("コメントを送信できたことを確かめられませんでした")
+
+                self.done_count += 1
                 time.sleep(random.randint(1, 2))
                 logger.info(
                     f"[商品名] {item_name} [イベント] 週末セールコメント登録完了"
                 )
 
             except Exception as e:
-                logger.error(f"[商品名] {item_name} [例外エラー] {e}")
+                logger.error(f"[商品名] {item_name} [URL] {target_url} [例外エラー] {describe_error(e)}")
+                self._stop_if_logged_out()
                 continue
 
     def _scrape_target_urls(self):
@@ -74,13 +93,7 @@ class WeeklyCommentCreateCrawler(BaseCrawler):
             if "☆" in title_text:
                 break
 
-            like_count = int(
-                (
-                    el.find_elements(By.TAG_NAME, "svg")[0]
-                    .find_element(By.XPATH, "./parent::*")
-                    .text
-                )
-            )
+            like_count, _ = read_counts(el)
             if like_count < self.MIN_LIKE_COUNT:
                 continue
 
@@ -96,20 +109,4 @@ class WeeklyCommentCreateCrawler(BaseCrawler):
         """
         メイン処理
         """
-        logger.info(f"[イベント] 処理開始")
-        self.driver = self._load_driver()
-        try:
-            self.driver.get(self.START_URL)
-
-            # 出品リストをロード
-            self._load_more()
-
-            # 週末コメント対象のURLを取得
-            target_urls = self._scrape_target_urls()
-
-            # コメント登録処理
-            self._comment_all(target_urls)
-            logger.info(f"[更新件数] {len(target_urls)}件")
-        finally:
-            self._quit_driver()
-            logger.info(f"[イベント] 処理完了")
+        return self._run(self._comment_all, "更新件数")
