@@ -251,33 +251,49 @@ class CommentCountTest(unittest.TestCase):
         self.assertEqual(self.post(sent=False), 0)
 
 
+def comment(body):
+    el = Mock()
+    found = [] if body is None else [Mock(text=body)]
+    el.find_elements.side_effect = lambda by, v: found if "'message-body'" in v else []
+    return el
+
+
 @patch("crawler.mercari.weekly_comment_delete_crawler._DELETE_WAIT_SECONDS", 0)
 @patch.object(base_crawler.time, "sleep", lambda s: None)
 class DeleteCountTest(unittest.TestCase):
-    def delete(self, body, closes=True):
+    def delete(self, *bodies, closes=True, hidden=()):
+        """bodies は見えているコメント、hidden は「コメントをもっと見る」で出るもの。None は海外の人のコメント。"""
         crawler = WeeklyCommentDeleteCrawler()
-        state = {"open": False}
+        state = {"open": False, "shown": [comment(b) for b in bodies]}
+        more_button = Mock()
         icon_button, confirm = Mock(), Mock(text="削除する")
         dialog = Mock()
         dialog.is_displayed.side_effect = lambda: state["open"]
         dialog.find_elements.return_value = [confirm]
-        comment = Mock()
-        comment.find_element.side_effect = (
-            lambda by, v: Mock(text=body) if by == By.CSS_SELECTOR else icon_button
-        )
+        for c in state["shown"]:
+            c.find_element.return_value = icon_button
         crawler.driver = Mock(current_url="https://jp.mercari.com/item/m1")
 
         def find_elements(by, v):
             if "comment-list" in v:
-                return [comment]
+                return list(state["shown"])
             if "dialog" in v:
                 return [dialog]
+            if by == By.XPATH and "コメントをもっと見る" in v:
+                return [more_button] if len(state["shown"]) < len(bodies + hidden) else []
             return []
 
+        def click(el):
+            if el is more_button:
+                added = [comment(b) for b in hidden[len(state["shown"]) - len(bodies) :][:20]]
+                for c in added:
+                    c.find_element.return_value = icon_button
+                state["shown"] += added
+            else:
+                state["open"] = el is icon_button or not closes
+
         crawler.driver.find_elements.side_effect = find_elements
-        crawler._safe_click = Mock(
-            side_effect=lambda el: state.update(open=el is icon_button or not closes)
-        )
+        crawler._safe_click = Mock(side_effect=click)
         with patch.object(base_crawler.time, "time", side_effect=range(0, 999, 3)):
             crawler._delete_comment_all(["https://jp.mercari.com/item/m1"])
         return crawler.done_count
@@ -286,3 +302,10 @@ class DeleteCountTest(unittest.TestCase):
         self.assertEqual(self.delete("★セール★"), 1)
         self.assertEqual(self.delete("★セール★", closes=False), 0)
         self.assertEqual(self.delete("値下げできますか"), 0)
+
+    def test_deletes_comments_hidden_behind_the_more_button(self):
+        hidden = ("質問です",) * 25 + ("★先週のセール★",)
+        self.assertEqual(self.delete("★セール★", "はい", "はい", hidden=hidden), 2)
+
+    def test_overseas_comment_does_not_stop_the_item(self):
+        self.assertEqual(self.delete(None, "★セール★"), 1)

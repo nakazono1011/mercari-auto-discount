@@ -218,11 +218,11 @@ class BaseCrawler(metaclass=ABCMeta):
 
         return driver
 
-    def _find_optional_elements(self, by, value):
-        """存在しないことが多い要素は implicit wait せずに探す。"""
+    def _find_optional_elements(self, by, value, parent=None):
+        """存在しないことが多い要素は implicit wait せずに探す。parent があればその中を探す。"""
         self.driver.implicitly_wait(0)
         try:
-            return self.driver.find_elements(by, value)
+            return (self.driver if parent is None else parent).find_elements(by, value)
         finally:
             self.driver.implicitly_wait(_IMPLICIT_WAIT_SECONDS)
 

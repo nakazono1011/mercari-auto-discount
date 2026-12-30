@@ -10,6 +10,14 @@ logger = get_module_logger(__name__)
 
 # 削除できると確認ダイアログが閉じる。それを待つ上限
 _DELETE_WAIT_SECONDS = 15
+# 「コメントをもっと見る」のあと、コメントが増えるのを待つ上限
+_MORE_COMMENTS_WAIT_SECONDS = 10
+
+COMMENTS = "[data-testid='comment-list']>div"
+# 文字は button の中の span に入っている
+MORE_COMMENTS_XPATH = (
+    "//button[descendant-or-self::*[contains(text(), 'コメントをもっと見る')]]"
+)
 
 
 def pick_confirm_delete_button(buttons):
@@ -46,6 +54,24 @@ class WeeklyCommentDeleteCrawler(BaseCrawler):
         )
         return pick_visible_confirm_delete_button(dialogs) is None
 
+    def _show_all_comments(self):
+        """
+        隠れているコメントを全部出す。
+        最初は3件だけ見えていて、押すたびに増え、全部出るとボタンが消える。
+        """
+        while True:
+            buttons = self._find_optional_elements(By.XPATH, MORE_COMMENTS_XPATH)
+            if not buttons:
+                return
+            shown = len(self._find_optional_elements(By.CSS_SELECTOR, COMMENTS))
+            self._safe_click(buttons[0])
+            if not self._wait_until(
+                lambda: len(self._find_optional_elements(By.CSS_SELECTOR, COMMENTS)) > shown,
+                _MORE_COMMENTS_WAIT_SECONDS,
+            ):
+                logger.warning(f"[警告] 隠れているコメントを開けませんでした [見えている件数] {shown}")
+                return
+
     def _delete_comment_all(self, target_urls):
         for target_url in target_urls:
             item_name = ""
@@ -61,30 +87,19 @@ class WeeklyCommentDeleteCrawler(BaseCrawler):
                 ).text
                 self.current_item = f"{item_name} {target_url}"
 
-                load_more_comments = []
-                deadline = time.time() + 2
-                while True:
-                    load_more_comments = self._find_optional_elements(
-                        By.XPATH, "//button[contains(text(), 'コメントをもっと見る')]"
-                    )
-                    if load_more_comments:
-                        self._safe_click(load_more_comments[0])
-                        break
-                    if time.time() >= deadline:
-                        break
-                    time.sleep(0.2)
-
-                comment_elements = self.driver.find_elements(
-                    By.CSS_SELECTOR, "[data-testid='comment-list']>div"
+                # コメントが出るのを待ってから、隠れている分も出す
+                self.driver.find_elements(By.CSS_SELECTOR, COMMENTS)
+                self._show_all_comments()
+                comment_elements = self._find_optional_elements(
+                    By.CSS_SELECTOR, COMMENTS
                 )
 
                 for comment_element in comment_elements:
-                    if (
-                        self.DELETE_TARGET_CHARCTER
-                        in comment_element.find_element(
-                            By.CSS_SELECTOR, "[data-testid='message-body']"
-                        ).text
-                    ):
+                    # 海外の人のコメントには message-body が無い
+                    bodies = self._find_optional_elements(
+                        By.CSS_SELECTOR, "[data-testid='message-body']", comment_element
+                    )
+                    if any(self.DELETE_TARGET_CHARCTER in body.text for body in bodies):
                         delete_icon = comment_element.find_element(
                             By.XPATH,
                             ".//span[normalize-space()='削除する']/following-sibling::button[@type='button']",
